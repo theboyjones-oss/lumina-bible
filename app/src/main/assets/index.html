@@ -2366,7 +2366,60 @@
 
       const FREE_SYSTEM = 'You are a careful, respectful Bible study companion who writes accurate, balanced commentary.';
 
-      async function requestFreeMeaning(prompt) {
+      // Free AI (Pollinations, no key). Their JSON chat address broke in Dec 2026, so the app
+      // uses the long-standing plain address first and falls back to the JSON one.
+      const FREE_URL_LIMIT = 7000;
+      let freeMode = safeGet('lumina_free_mode') || 'get';
+
+      function freeWaitSecs(msg, status) {
+        const m = String(msg || '').match(/retry after\s+(\d+)\s*s/i) || String(msg || '').match(/wait\s+(\d+)\s*sec/i);
+        if (m) return parseInt(m[1], 10);
+        return (status === 402 || status === 429 || /free limit|rate limit|too many/i.test(String(msg || ''))) ? 45 : 0;
+      }
+
+      function freeError(status, raw) {
+        let msg = raw;
+        try {
+          const d = JSON.parse(raw);
+          if (d && d.error) msg = d.error.message || d.error;
+        } catch (e) {}
+        msg = String(msg || `HTTP ${status}`).replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').split('\n')[0].trim();
+        const err = new Error(msg);
+        err.status = status || 500;
+        err.retryAfter = freeWaitSecs(msg, status);
+        return err;
+      }
+
+      // Keep the web address a safe length by shortening the reference chapter text if needed
+      function freeGetUrl(prompt) {
+        const sys = `?system=${encodeURIComponent(FREE_SYSTEM)}&private=true`;
+        let p = prompt;
+        const mark = 'Chapter text for reference:';
+        let url = `https://text.pollinations.ai/${encodeURIComponent(p)}${sys}`;
+        while (url.length > FREE_URL_LIMIT && p.includes(mark)) {
+          const at = p.indexOf(mark) + mark.length;
+          const ref = p.slice(at);
+          if (ref.length < 200) { p = p.slice(0, p.indexOf(mark)).trim(); break; }
+          p = p.slice(0, at) + ref.slice(0, Math.floor(ref.length * 0.7)) + ' …';
+          url = `https://text.pollinations.ai/${encodeURIComponent(p)}${sys}`;
+        }
+        url = `https://text.pollinations.ai/${encodeURIComponent(p)}${sys}`;
+        if (url.length > FREE_URL_LIMIT) {
+          p = p.slice(0, 2500);
+          url = `https://text.pollinations.ai/${encodeURIComponent(p)}${sys}`;
+        }
+        return url;
+      }
+
+      async function freeViaGet(prompt) {
+        const res = await fetch(freeGetUrl(prompt));
+        const raw = await res.text();
+        if (!res.ok || /^\s*\{\s*"success"\s*:\s*false/.test(raw)) throw freeError(res.status, raw);
+        if (!raw.trim()) throw new Error('No text returned');
+        return raw.trim();
+      }
+
+      async function freeViaPost(prompt) {
         const res = await fetch('https://text.pollinations.ai/openai', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2378,18 +2431,70 @@
         const raw = await res.text();
         let data = null;
         try { data = JSON.parse(raw); } catch (e) {}
-        if (!res.ok || (data && data.success === false)) {
-          const msg = (data && data.error && (data.error.message || data.error)) || `HTTP ${res.status}`;
-          const err = new Error(String(msg));
-          err.status = res.status || 500;
-          const m = String(msg).match(/retry after\s+(\d+)\s*s/i);
-          err.retryAfter = m ? parseInt(m[1], 10) : ((res.status === 402 || res.status === 429) ? 45 : 0);
-          throw err;
-        }
+        if (!res.ok || (data && data.success === false)) throw freeError(res.status, raw);
         const text = data && data.choices && data.choices[0] && data.choices[0].message
           ? String(data.choices[0].message.content || '') : raw;
         if (!text.trim()) throw new Error('No text returned');
         return text.trim();
+      }
+
+      // Lumina's own AI server (Supabase function holding the Gemini key; daily limits apply)
+      const LUMINA_AI_URL = 'https://rowwyhltcoaiwyyanxjm.supabase.co/functions/v1/lumina-ai';
+
+      async function viaLuminaServer(prompt) {
+        const res = await fetch(LUMINA_AI_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-lumina-app': '1' },
+          body: JSON.stringify({ prompt })
+        });
+        let data = null;
+        try { data = await res.json(); } catch (e) {}
+        if (!res.ok || !data || !data.text) {
+          const err = new Error((data && data.error) || `HTTP ${res.status}`);
+          err.status = res.status;
+          err.code = data && data.code;
+          throw err;
+        }
+        return String(data.text).trim();
+      }
+
+      async function requestFreeMeaning(prompt) {
+        try {
+          return await viaLuminaServer(prompt);
+        } catch (err) {
+          // A daily limit is final; anything else (server not ready, offline) tries the backup service
+          if (err.code === 'daily_limit') throw err;
+          try {
+            return await requestPollinations(prompt);
+          } catch (e2) {
+            if (e2.retryAfter) throw e2;
+            throw err.code === 'no_key' || err.code === 'bad_key' || err.code === 'no_model'
+              ? new Error('Lumina\'s AI is being set up. Please try again later.')
+              : err;
+          }
+        }
+      }
+
+      async function requestPollinations(prompt) {
+        const order = freeMode === 'post' ? [freeViaPost, freeViaGet] : [freeViaGet, freeViaPost];
+        let lastErr = null;
+        for (const fn of order) {
+          try {
+            const text = await fn(prompt);
+            const mode = fn === freeViaPost ? 'post' : 'get';
+            if (mode !== freeMode) { freeMode = mode; safeSet('lumina_free_mode', mode); }
+            return text;
+          } catch (err) {
+            // A "please wait" means the address works; just wait rather than switching address.
+            // Any other failure: switch address for next time (a second try now would hit the wait).
+            if (err.retryAfter) throw err;
+            freeMode = fn === freeViaPost ? 'get' : 'post';
+            safeSet('lumina_free_mode', freeMode);
+            lastErr = err;
+            break;
+          }
+        }
+        throw lastErr || new Error('The AI service is unavailable');
       }
 
       // Free service: if it asks us to wait, show a countdown and retry automatically
@@ -2415,7 +2520,7 @@
             refreshMeaningPanel(k);
           }
         }
-        throw new Error('The free AI service is busy. Please try again shortly.');
+        throw new Error('The AI service is busy. Please try again shortly.');
       }
 
       async function loadMeaning(v, k, force) {
@@ -2446,7 +2551,7 @@
           try {
             done(await freeWithWait(k, prompt));
           } catch (err) {
-            meaningState[k] = { status: 'error', err: `Couldn't get a discussion from the free AI service. ${err.message || ''}`.trim() };
+            meaningState[k] = { status: 'error', err: `Couldn't write a discussion just now. ${err.message || ''}`.trim() };
             refreshMeaningPanel(k);
           }
         };
@@ -2470,7 +2575,7 @@
             if (modelProblem && idx + 1 < MEANING_MODELS.length) { idx++; continue; }
             // Gemini unavailable (bad key, quota, network): fall back to the free service
             if ((st === 400 && /api key|API_KEY/i.test(msg)) || st === 401 || st === 403) {
-              toast('Your Gemini key was not accepted — using the free AI instead');
+              toast('Your Gemini key was not accepted — using Lumina\'s AI instead');
             }
             await freePath();
             return;
@@ -2596,7 +2701,7 @@
           const l = document.createElement('div');
           l.className = 'mean-loading';
           l.innerHTML = ms.wait != null
-            ? `<span class="mean-dot"></span><span>The free AI writes one discussion every 45 seconds — yours starts in <b class="mean-wait">${ms.wait}</b>s…</span>`
+            ? `<span class="mean-dot"></span><span>The backup AI writes one discussion every 45 seconds — yours starts in <b class="mean-wait">${ms.wait}</b>s…</span>`
             : '<span class="mean-dot"></span> Writing a discussion of this verse…';
           box.appendChild(l);
           return box;
@@ -2751,7 +2856,7 @@
               const modelProblem = st === 404 || st === 429 || (st === 400 && /model|not found|not supported/i.test(msg));
               if (modelProblem && idx + 1 < MEANING_MODELS.length) { idx++; continue; }
               if ((st === 400 && /api key|API_KEY/i.test(msg)) || st === 401 || st === 403) {
-                toast('Your Gemini key was not accepted — using the free AI instead');
+                toast('Your Gemini key was not accepted — using Lumina\'s AI instead');
               }
               break;
             }
@@ -2771,7 +2876,7 @@
             if (onWait) onWait(null);
           }
         }
-        throw new Error('The free AI service is busy. Please try again shortly.');
+        throw new Error('The AI service is busy. Please try again shortly.');
       }
 
       /* --- Tappable Bible references in AI text --- */
@@ -2889,7 +2994,7 @@
 
         if (ms.status === 'loading') {
           box.innerHTML = ms.wait != null
-            ? `<div class="mean-loading"><span class="mean-dot"></span><span>The free AI writes one answer every 45 seconds — yours starts in <b class="hub-wait" data-id="${esc(id)}">${ms.wait}</b>s…</span></div>`
+            ? `<div class="mean-loading"><span class="mean-dot"></span><span>The backup AI writes one answer every 45 seconds — yours starts in <b class="hub-wait" data-id="${esc(id)}">${ms.wait}</b>s…</span></div>`
             : '<div class="mean-loading"><span class="mean-dot"></span> Preparing your study… (longer guides can take a minute)</div>';
           return;
         }
