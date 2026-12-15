@@ -1,0 +1,60 @@
+name: Generate Meanings
+
+# Pre-writes verse Meanings with AI and saves them to the "content" branch,
+# which the app downloads through jsDelivr. Safe to re-run: finished verses are skipped.
+on:
+  workflow_dispatch:
+    inputs:
+      books:
+        description: 'Books to write, e.g. "John", "Psalms 1-30", "John,Romans", "NT", "OT" or "all"'
+        required: true
+        default: 'John'
+      minutes:
+        description: 'Stop after this many minutes (max ~330; re-run to continue)'
+        required: false
+        default: '320'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: generate-meanings
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+
+      - name: Check out (or create) the content branch
+        run: |
+          git clone --depth 1 --branch content "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" content \
+            || (mkdir content && cd content && git init -b content && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git")
+          cd content
+          git config user.name "Lumina Meanings bot"
+          git config user.email "actions@users.noreply.github.com"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Write Meanings
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          MODEL: ${{ vars.MEANINGS_MODEL }}
+        run: python app/tools/generate_meanings.py --books "${{ inputs.books }}" --out content/meanings --minutes "${{ inputs.minutes }}"
+
+      - name: Save to the content branch
+        if: always()
+        run: |
+          cd content
+          [ -f README.md ] || printf '# Lumina Bible content\n\nPre-written verse Meanings (one JSON file per chapter), served to the app via jsDelivr.\n' > README.md
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing new to save"; exit 0; fi
+          git commit -q -m "Meanings: ${{ inputs.books }}"
+          git push origin content

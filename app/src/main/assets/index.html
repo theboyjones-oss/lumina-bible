@@ -2318,7 +2318,7 @@
 
       function saveMeaningCache() {
         const keys = Object.keys(meaningCache);
-        while (keys.length > 200) delete meaningCache[keys.shift()];
+        while (keys.length > 400) delete meaningCache[keys.shift()];
         safeSet(MEANING_CACHE_KEY, JSON.stringify(meaningCache));
       }
 
@@ -2523,13 +2523,58 @@
         throw new Error('The AI service is busy. Please try again shortly.');
       }
 
+      // Pre-written Meanings: one JSON file per chapter on the repo's "content" branch, via jsDelivr
+      const PRE_BASES = [
+        'https://cdn.jsdelivr.net/gh/theboyjones-oss/lumina-bible@content/meanings/',
+        'https://raw.githubusercontent.com/theboyjones-oss/lumina-bible/content/meanings/'
+      ];
+      const preChapters = {};   // "Book|ch" -> Promise<{v:{}}|null>
+
+      function preChapter(book, ch) {
+        const key = `${book}|${ch}`;
+        if (!preChapters[key]) {
+          preChapters[key] = (async () => {
+            const path = `${encodeURIComponent(book.replace(/ /g, '_'))}/${ch}.json`;
+            for (const base of PRE_BASES) {
+              try {
+                const r = await fetch(base + path);
+                if (r.status === 404) continue;
+                if (!r.ok) continue;
+                const d = await r.json();
+                if (d && d.v) return d;
+              } catch (e) {}
+            }
+            delete preChapters[key];   // not available (yet / offline): allow a later retry
+            return null;
+          })();
+        }
+        return preChapters[key];
+      }
+
+      const isPre = (cid) => !!meaningCache['pre|' + cid];
+
       async function loadMeaning(v, k, force) {
         const key = getMeaningKey();
         const cid = meaningCacheId(k);
         if (!force && meaningCache[cid]) {
-          meaningState[k] = { status: 'ready', text: meaningCache[cid] };
+          meaningState[k] = { status: 'ready', text: meaningCache[cid], pre: isPre(cid) };
           refreshMeaningPanel(k);
           return;
+        }
+        if (!force) {
+          meaningState[k] = { status: 'loading' };
+          refreshMeaningPanel(k);
+          const p = parseVKey(k);
+          const pre = await preChapter(p.book, p.chapter);
+          const ptext = pre && pre.v && pre.v[String(p.verse)];
+          if (ptext) {
+            meaningCache[cid] = ptext;
+            meaningCache['pre|' + cid] = 1;
+            saveMeaningCache();
+            meaningState[k] = { status: 'ready', text: ptext, pre: true };
+            refreshMeaningPanel(k);
+            return;
+          }
         }
         if (!Pro.canMeaning()) {
           meaningState[k] = { status: 'locked' };
@@ -2542,6 +2587,7 @@
 
         const done = (text) => {
           meaningCache[cid] = text;
+          delete meaningCache['pre|' + cid];
           saveMeaningCache();
           Pro.countMeaning();
           meaningState[k] = { status: 'ready', text };
@@ -2564,6 +2610,7 @@
             const text = await requestMeaning(MEANING_MODELS[idx], key, prompt);
             meaningModelIdx = idx;
             meaningCache[cid] = text;
+            delete meaningCache['pre|' + cid];
             saveMeaningCache();
             Pro.countMeaning();
             meaningState[k] = { status: 'ready', text };
@@ -2791,7 +2838,7 @@
         });
         actions.appendChild(listen);
         actions.appendChild(copy);
-        actions.appendChild(regen);
+        if (!ms.pre || Pro.on) actions.appendChild(regen);
         box.appendChild(actions);
 
         const body = document.createElement('div');
@@ -2802,7 +2849,7 @@
         const foot = document.createElement('div');
         foot.className = 'mean-foot';
         foot.textContent = 'AI-generated discussion — weigh it against Scripture and trusted teaching.' +
-          (Pro.on ? '' : ` • Free Meanings left today: ${Pro.meaningsLeft()} of ${Pro.FREE_MEANINGS_PER_DAY}`);
+          (Pro.on || ms.pre ? '' : ` • Free Meanings left today: ${Pro.meaningsLeft()} of ${Pro.FREE_MEANINGS_PER_DAY}`);
         box.appendChild(foot);
         return box;
       }
