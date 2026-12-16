@@ -69,7 +69,8 @@ class Provider:
             self.name = "mistral"
             self.url = "https://api.mistral.ai/v1/chat/completions"
             self.key = os.environ["MISTRAL_API_KEY"]
-            self.models = ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"]
+            self.models = ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest",
+                           "open-mistral-nemo", "ministral-8b-latest"]
             self.min_gap = 1.15      # free plan: 1 request per second
         elif os.environ.get("OPENROUTER_API_KEY"):
             self.name = "openrouter"
@@ -142,7 +143,8 @@ class Provider:
             except urllib.error.HTTPError as e:
                 detail = e.read().decode(errors="ignore")[:300]
                 last = f"HTTP {e.code}: {detail}"
-                if e.code in (400, 404) and re.search(r"model|not.*(found|exist|valid)", detail, re.I):
+                tier_blocked = e.code == 403 and re.search(r"tier|subscription|not available", detail, re.I)
+                if tier_blocked or (e.code in (400, 404) and re.search(r"model|not.*(found|exist|valid)", detail, re.I)):
                     with self.lock:
                         if self.idx == idx:
                             print(f"  model {model} unavailable, trying next", flush=True)
@@ -253,7 +255,7 @@ def main():
                     if "Key rejected" in str(e) or "Out of credit" in str(e) or "No working model" in str(e):
                         ex.shutdown(wait=False, cancel_futures=True)
                         _save(path, data)
-                        _summary(prov, new_verses, done_verses, failed, stopped_early=True)
+                        _summary(prov, new_verses, done_verses, failed, stopped_early=False, error=str(e))
                         sys.exit(1)
         _save(path, data)
         cost = prov.tok_in / 1e6 * PRICE_IN + prov.tok_out / 1e6 * PRICE_OUT
@@ -268,7 +270,7 @@ def _save(path, data):
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
 
 
-def _summary(prov, new, already, failed, stopped_early):
+def _summary(prov, new, already, failed, stopped_early, error=None):
     cost = prov.tok_in / 1e6 * PRICE_IN + prov.tok_out / 1e6 * PRICE_OUT
     lines = [
         f"New Meanings written: {new}",
@@ -276,7 +278,8 @@ def _summary(prov, new, already, failed, stopped_early):
         f"Failed: {failed}",
         f"Tokens in/out: {prov.tok_in:,} / {prov.tok_out:,}",
         f"Rough cost at ${PRICE_IN}/${PRICE_OUT} per 1M tokens (free models cost $0): ${cost:.2f}",
-        "Stopped at the time limit - run again to continue." if stopped_early else "Finished.",
+        f"Stopped because of an error: {error}" if error else
+        ("Stopped at the time limit - run again to continue." if stopped_early else "Finished."),
     ]
     print("\n".join(lines), flush=True)
     summ = os.environ.get("GITHUB_STEP_SUMMARY")
