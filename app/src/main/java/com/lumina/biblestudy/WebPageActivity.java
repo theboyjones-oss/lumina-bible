@@ -58,30 +58,53 @@ public class WebPageActivity extends ComponentActivity {
     public static final String EXTRA_RATE = "rate";
     public static final String EXTRA_PITCH = "pitch";
 
-    // Finds Google's AI Overview: by reading the visible page text from the "AI Overview" heading to
-    // Google's disclaimer / first ordinary result (layout-independent), with a page-structure backup.
-    // Returns JSON {txt, dom, found, near, url}.
+    // Finds Google's AI Overview and expands it: taps the Overview's own "Show more"/"Show all"
+    // buttons (finger-like tap, never buttons below the Overview), then reads the visible page text
+    // from the "AI Overview" heading to Google's disclaimer / first result, with a page-structure backup.
+    // Returns JSON {txt, dom, found, clicked, near, url}.
     private static final String FIND_OVERVIEW_JS =
         "(function(){try{\n" +
         "var re=/^\\s*AI Overview\\s*$/i;\n" +
-        "function moreBtn(root){if(window.__lumMore)return;var bs=root.querySelectorAll('[role=button],button,a,div,span');\n" +
-        "for(var j=0;j<bs.length;j++){var t=(bs[j].textContent||'').trim();if(/^(Show more|Show all)$/i.test(t)){window.__lumMore=1;try{bs[j].click();}catch(x){}return;}}}\n" +
-        "var dom='';var all=document.querySelectorAll('h1,h2,h3,div,span,strong,[role=heading]');var head=null;\n" +
+        "var all=document.querySelectorAll('h1,h2,h3,div,span,strong,[role=heading]');var head=null;\n" +
         "for(var i=0;i<all.length;i++){var e=all[i];if(e.childElementCount<=3&&re.test(e.textContent||'')){head=e;break;}}\n" +
+        "if(!head){for(var i2=0;i2<all.length;i2++){var e2=all[i2];if(e2.childElementCount<=4&&/^\\s*AI\\s+Overview\\s*$/i.test((e2.innerText||'').replace(/\\s+/g,' '))){head=e2;break;}}}\n" +
+        "var titleEls=document.querySelectorAll('h3,[role=heading][aria-level=\"3\"]');var titles={};var firstResult=null;\n" +
+        "for(var z=0;z<titleEls.length;z++){var tt=(titleEls[z].innerText||'').trim();if(tt&&!re.test(tt)){titles[tt]=1;if(!firstResult&&head&&(head.compareDocumentPosition(titleEls[z])&4))firstResult=titleEls[z];}}\n" +
+        "var clicked=0;\n" +
+        "if(head){window.__lumClicks=window.__lumClicks||0;\n" +
+        "var cands=document.querySelectorAll('[role=button],button,a,div,span,g-expandable-content,[aria-expanded]');var seen=[];\n" +
+        "for(var c=0;c<cands.length&&window.__lumClicks<6;c++){var el=cands[c];\n" +
+        "if(!(head.compareDocumentPosition(el)&4))continue;\n" +
+        "if(firstResult&&!(el.compareDocumentPosition(firstResult)&4))break;\n" +
+        "var t=(el.textContent||'').replace(/\\s+/g,' ').trim();var al=(el.getAttribute('aria-label')||'').trim();\n" +
+        "var isMore=/^(Show more|Show all|Expand|Read more|More)$/i.test(t)||/^(Show more|Show all|Expand|Read more)/i.test(al)||(el.getAttribute('aria-expanded')==='false'&&/more|all|expand/i.test(t+' '+al));\n" +
+        "if(!isMore)continue;\n" +
+        "var target=el.closest('[role=button],button,[jsaction],a')||el;\n" +
+        "if(seen.indexOf(target)>=0||target.__lumDone)continue;seen.push(target);\n" +
+        "var r=target.getBoundingClientRect();if(r.width===0&&r.height===0)continue;\n" +
+        "target.__lumDone=1;window.__lumClicks++;clicked++;\n" +
+        "try{target.scrollIntoView({block:'center'});}catch(x){}\n" +
+        "var o={bubbles:true,cancelable:true,view:window,clientX:r.left+r.width/2,clientY:r.top+r.height/2};\n" +
+        "try{target.dispatchEvent(new PointerEvent('pointerdown',o));}catch(x){}\n" +
+        "try{target.dispatchEvent(new MouseEvent('mousedown',o));}catch(x){}\n" +
+        "try{target.dispatchEvent(new PointerEvent('pointerup',o));}catch(x){}\n" +
+        "try{target.dispatchEvent(new MouseEvent('mouseup',o));}catch(x){}\n" +
+        "try{target.click();}catch(x){}\n" +
+        "break;}}\n" +
+        "var dom='';\n" +
         "if(head){var isRes=function(el){var hs=el.querySelectorAll('h3,[role=heading][aria-level=\"3\"]');for(var q=0;q<hs.length;q++){if(!re.test(hs[q].textContent||''))return true;}return false;};\n" +
-        "var c=head,best=null;for(var k=0;k<14&&c.parentElement;k++){var p=c.parentElement;if(isRes(p)||(p.innerText||'').length>9000)break;c=p;if((c.innerText||'').length>250)best=c;}\n" +
-        "if(best){moreBtn(best);dom=best.innerText||'';}else{moreBtn(document);}}\n" +
+        "var cc=head,best=null;for(var k=0;k<14&&cc.parentElement;k++){var p=cc.parentElement;if(isRes(p)||(p.innerText||'').length>12000)break;cc=p;if((cc.innerText||'').length>250)best=cc;}\n" +
+        "if(best)dom=best.innerText||'';}\n" +
         "var lines=(document.body.innerText||'').split('\\n');var start=-1;\n" +
         "for(var a=0;a<lines.length;a++){if(re.test(lines[a])){start=a;break;}}\n" +
         "if(start<0){for(var b=0;b<lines.length;b++){if(/AI Overview/i.test(lines[b])&&lines[b].length<40){start=b;break;}}}\n" +
-        "var titles={};var th=document.querySelectorAll('h3,[role=heading][aria-level=\"3\"]');for(var z=0;z<th.length;z++){var tt=(th[z].innerText||'').trim();if(tt&&!re.test(tt))titles[tt]=1;}\n" +
         "var out=[];\n" +
-        "if(start>=0){for(var n=start+1;n<lines.length&&n<start+250;n++){var l=lines[n].trim();if(!l)continue;\n" +
+        "if(start>=0){for(var n=start+1;n<lines.length&&n<start+400;n++){var l=lines[n].trim();if(!l)continue;\n" +
         "if(/^(AI responses may include mistakes|Generative AI is experimental|People also ask|Things to know|Top stories|Related searches|Discussions and forums|Videos|Short videos|Images|Dive deeper in AI Mode|Ask anything|Web results|All results)/i.test(l))break;\n" +
-        "if(/^https?:\\/\\//i.test(l)||/ \\u203A /.test(l)||titles[l])break;out.push(l);}}\n" +
-        "var near=start>=0?lines.slice(start,start+60).join('\\n'):(document.body.innerText||'').slice(0,1500);\n" +
-        "return JSON.stringify({txt:out.join('\\n'),dom:dom,found:start>=0||!!head,near:near.slice(0,3000),url:location.href});\n" +
-        "}catch(e){return JSON.stringify({txt:'',dom:'',found:false,near:'error: '+e,url:location.href});}})()\n";
+        "if(/^https?:\\/\\//i.test(l)||/ › /.test(l)||titles[l])break;out.push(l);}}\n" +
+        "var near=start>=0?lines.slice(start,start+80).join('\\n'):(document.body.innerText||'').slice(0,1500);\n" +
+        "return JSON.stringify({txt:out.join('\\n'),dom:dom,found:start>=0||!!head,clicked:clicked,near:near.slice(0,4000),url:location.href});\n" +
+        "}catch(e){return JSON.stringify({txt:'',dom:'',found:false,clicked:0,near:'error: '+e,url:location.href});}})()\n";
 
     private WebView web;
     private TextToSpeech tts;
@@ -152,7 +175,6 @@ public class WebPageActivity extends ComponentActivity {
         readBtn.setContentDescription("Read the AI Overview aloud");
         readBtn.setOnClickListener(v -> {
             if (speaking) stopSpeaking();
-            else if (overviewText != null) speak(overviewText);
             else readNow();
         });
         readBtn.setOnLongClickListener(v -> { copyDiagnostics(); return true; });
@@ -260,39 +282,43 @@ public class WebPageActivity extends ComponentActivity {
 
     /* ---------------- AI Overview: find, wait until it has finished appearing, then read ---------------- */
 
-    private interface OverviewCallback { void done(String text, boolean found); }
+    private interface OverviewCallback { void done(String text, boolean found, int clicked); }
 
     private void findOverview(OverviewCallback cb) {
         if (web == null) return;
         web.evaluateJavascript(FIND_OVERVIEW_JS, value -> {
             String txt = "", dom = "";
             boolean found = false;
+            int clicked = 0;
             try {
                 String json = new JSONArray("[" + value + "]").getString(0);
                 org.json.JSONObject o = new org.json.JSONObject(json);
                 txt = cleanOverview(o.optString("txt"));
                 dom = cleanOverview(o.optString("dom"));
                 found = o.optBoolean("found");
+                clicked = o.optInt("clicked");
                 lastNear = o.optString("near");
                 lastUrl = o.optString("url");
             } catch (Exception ignored) { }
             // Prefer the text-reading method; fall back to the page-structure method
             String best = txt.length() >= 120 ? txt : (dom.length() >= 120 ? dom : (txt.length() >= dom.length() ? txt : dom));
-            cb.done(best, found);
+            cb.done(best, found, clicked);
         });
     }
 
     private void pollOverview() {
         if (web == null || readDone) return;
-        findOverview((text, found) -> {
+        findOverview((text, found, clicked) -> {
             polls++;
-            if (text.length() > 120 && text.equals(lastPolled)) stableCount++; else stableCount = 0;
+            if (clicked > 0) stableCount = 0;                      // just expanded: wait for the extra text
+            else if (text.length() > 120 && text.equals(lastPolled)) stableCount++;
+            else stableCount = 0;
             lastPolled = text;
             if (text.length() > 120 && stableCount >= 2) {          // unchanged for ~2 seconds: finished
                 readDone = true;
                 overviewText = text;
                 speak(text);
-            } else if (polls < 25) {
+            } else if (polls < 30) {
                 handler.postDelayed(this::pollOverview, 1000);
             } else {
                 readDone = true;
@@ -304,7 +330,13 @@ public class WebPageActivity extends ComponentActivity {
 
     // Read button when nothing has been read yet: try straight away and say what happened
     private void readNow() {
-        findOverview((text, found) -> {
+        findOverview((text, found, clicked) -> {
+            if (clicked > 0) {
+                // a "Show more" was just tapped: give the extra text a moment, then read everything
+                handler.postDelayed(this::readNow, 1500);
+                return;
+            }
+            if (text.length() < 60 && overviewText != null) text = overviewText;
             if (text.length() > 60) {
                 readDone = true;
                 overviewText = text;
@@ -327,7 +359,7 @@ public class WebPageActivity extends ComponentActivity {
 
     // Long-press Read: copy what the app sees, so it can be pasted into a chat for fixing
     private void copyDiagnostics() {
-        findOverview((text, found) -> {
+        findOverview((text, found, clicked) -> {
             String info = "Lumina AI Overview check\nURL: " + lastUrl + "\nFound heading: " + found
                     + "\nText chosen (" + text.length() + " chars):\n" + text
                     + "\n\n--- Page text near heading ---\n" + lastNear;
