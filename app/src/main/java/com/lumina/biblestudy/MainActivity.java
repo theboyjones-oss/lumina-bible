@@ -322,6 +322,18 @@ public class MainActivity extends ComponentActivity {
         }
 
         @JavascriptInterface
+        public void openWebPage(String url, String title, String theme) {
+            if (url == null || !url.startsWith("https://")) return;
+            runOnUiThread(() -> {
+                Intent i = new Intent(MainActivity.this, WebPageActivity.class);
+                i.putExtra(WebPageActivity.EXTRA_URL, url);
+                i.putExtra(WebPageActivity.EXTRA_TITLE, title);
+                i.putExtra(WebPageActivity.EXTRA_THEME, theme);
+                startActivity(i);
+            });
+        }
+
+        @JavascriptInterface
         public void openPlayStore(String pkg) {
             runOnUiThread(() -> {
                 if (!tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg)))) {

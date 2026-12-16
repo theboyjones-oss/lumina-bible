@@ -2225,6 +2225,22 @@
       // Meanings are hidden until a writer for them is set up (pre-written files or a working AI key).
       // Set to true to bring back the Meanings buttons, settings and Pro wording.
       const MEANINGS_ENABLED = false;
+      // Meanings button opens a Google search for the verse's meaning in an in-app browser screen
+      const MEANINGS_SEARCH = true;
+
+      function verseRefText(book, ch, v) {
+        return `${book === 'Psalms' ? 'Psalm' : book} ${ch}:${v}`;
+      }
+
+      function openVerseSearch(book, ch, v) {
+        const ref = verseRefText(book, ch, v);
+        const url = `https://www.google.com/search?q=${encodeURIComponent(ref + ' meaning')}&hl=en-GB`;
+        if (window.AndroidBridge && window.AndroidBridge.openWebPage) {
+          window.AndroidBridge.openWebPage(url, `Meaning of ${ref}`, state.theme || 'dark');
+        } else {
+          window.open(url, '_blank', 'noopener');
+        }
+      }
 
       const PRO_KEY = 'lumina_pro_v1';
       const QUOTA_KEY = 'lumina_meaning_quota_v1';
@@ -3777,14 +3793,15 @@
           }
 
           const tags = (bm ? '<span class="v-tag">Saved</span>' : '') + (note ? '<span class="v-tag">Note</span>' : '');
-          const meanBtn = MEANINGS_ENABLED && state.showMeanings !== false
-            ? `<button type="button" class="mean-btn${openMeanings.has(k) ? ' is-open' : ''}" aria-label="Meaning of verse ${v.verse}">Meanings</button>`
+          const meanBtn = (MEANINGS_ENABLED || MEANINGS_SEARCH) && state.showMeanings !== false
+            ? `<button type="button" class="mean-btn${openMeanings.has(k) ? ' is-open' : ''}" aria-label="${MEANINGS_ENABLED ? 'Meaning' : 'Search the meaning'} of verse ${v.verse}">Meanings</button>`
             : '';
           row.innerHTML = `<span class="v-num">${v.verse}</span><div class="v-body">${textHtml}${tags}${meanBtn}</div>`;
 
           row.addEventListener('click', (e) => {
             if (e.target.closest('.mean-btn')) {
-              toggleMeaning(v, k);
+              if (MEANINGS_ENABLED) toggleMeaning(v, k);
+              else openVerseSearch(state.book, state.chapter, v.verse);
               return;
             }
             selectedVerse = (selectedVerse === v.verse) ? null : v.verse;
