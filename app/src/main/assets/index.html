@@ -1356,7 +1356,7 @@
             </div>
           </div>
 
-          <div>
+          <div id="meaningsSettings">
             <div class="lbl"><span>AI Meanings</span></div>
             <label for="chkShowMeanings" class="toggle-row" style="margin-bottom:6px;">
               <span>Show "Meanings" button on verses</span>
@@ -1483,7 +1483,7 @@
             <div>📖 Full &amp; In-depth chapter guides<span>Background, outline, word studies, interpretations, questions and prayer</span></div>
             <div>🔎 Topic, People &amp; Word studies<span>Any theme, Bible character or Hebrew/Greek word</span></div>
             <div>💬 Ask about any chapter<span>Your questions answered, with tappable references</span></div>
-            <div>✨ Unlimited verse Meanings<span>Free includes 3 a day</span></div>
+            <div id="proMeaningsItem">✨ Unlimited verse Meanings<span>Free includes 3 a day</span></div>
           </div>
           <p class="mean-note" style="text-align:center;margin:0;">Reading, listening, notes, highlights, plans and your journal are always free.</p>
           <button id="btnProBuy" type="button" class="primary-btn" style="width:100%;padding:13px;font-size:15px;">Unlock Pro · £4.99</button>
@@ -2222,6 +2222,10 @@
              Always free: reading, listening, notes, highlights, bookmarks,
              plans, journal, Verse of the Day, Quick chapter guide, 3 Meanings/day.
          ----------------------------------------------------------------------- */
+      // Meanings are hidden until a writer for them is set up (pre-written files or a working AI key).
+      // Set to true to bring back the Meanings buttons, settings and Pro wording.
+      const MEANINGS_ENABLED = false;
+
       const PRO_KEY = 'lumina_pro_v1';
       const QUOTA_KEY = 'lumina_meaning_quota_v1';
       const Pro = {
@@ -3395,7 +3399,7 @@
           const bn = document.createElement('button');
           bn.type = 'button';
           bn.className = 'pro-banner';
-          bn.innerHTML = '<span style="font-size:20px;">✨</span><span><b>Lumina Pro</b> — full &amp; in-depth guides, Topic, People and Word studies, Ask, and unlimited Meanings. <u>See Pro</u></span>';
+          bn.innerHTML = '<span style="font-size:20px;">✨</span><span><b>Lumina Pro</b> — full &amp; in-depth guides, Topic, People and Word studies, Ask' + (MEANINGS_ENABLED ? ', and unlimited Meanings' : '') + '. <u>See Pro</u></span>';
           bn.addEventListener('click', () => Pro.sheet('hub'));
           host.appendChild(bn);
         }
@@ -3577,7 +3581,7 @@
           <div class="card home-pro" style="margin-top:16px;">
             <div style="font-size:13px;">${Pro.on
               ? '<strong>Lumina Pro</strong>' + Pro.badge() + '<div class="small" style="font-size:12px;color:var(--muted);margin-top:2px;">Every study tool is unlocked. Thank you!</div>'
-              : '<strong>Lumina Pro</strong>' + Pro.badge() + `<div style="font-size:12px;color:var(--muted);margin-top:2px;">Deeper studies and unlimited Meanings · ${Pro.PRICE} once</div>`}</div>
+              : '<strong>Lumina Pro</strong>' + Pro.badge() + `<div style="font-size:12px;color:var(--muted);margin-top:2px;">${MEANINGS_ENABLED ? 'Deeper studies and unlimited Meanings' : 'Deeper Bible studies'} · ${Pro.PRICE} once</div>`}</div>
             ${Pro.on ? '' : '<button type="button" id="btnHomePro" class="mini-btn is-acc" style="flex-shrink:0;">See Pro</button>'}
           </div>
 
@@ -3773,7 +3777,7 @@
           }
 
           const tags = (bm ? '<span class="v-tag">Saved</span>' : '') + (note ? '<span class="v-tag">Note</span>' : '');
-          const meanBtn = state.showMeanings !== false
+          const meanBtn = MEANINGS_ENABLED && state.showMeanings !== false
             ? `<button type="button" class="mean-btn${openMeanings.has(k) ? ' is-open' : ''}" aria-label="Meaning of verse ${v.verse}">Meanings</button>`
             : '';
           row.innerHTML = `<span class="v-num">${v.verse}</span><div class="v-body">${textHtml}${tags}${meanBtn}</div>`;
@@ -3925,7 +3929,7 @@
             }
           }
 
-          if (openMeanings.has(k) && state.showMeanings !== false) wrap.appendChild(buildMeaningPanel(v, k));
+          if (MEANINGS_ENABLED && openMeanings.has(k) && state.showMeanings !== false) wrap.appendChild(buildMeaningPanel(v, k));
           listEl.appendChild(wrap);
         });
       }
@@ -4679,6 +4683,9 @@
         }
       }
 
+      if (!MEANINGS_ENABLED) {
+        ['meaningsSettings', 'proMeaningsItem'].forEach((id) => { const el = $(id); if (el) el.classList.add('hidden'); });
+      }
       bindEvents();
       applyDisplay();
       syncVoiceControls();
