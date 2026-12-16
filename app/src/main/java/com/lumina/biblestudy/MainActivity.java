@@ -334,6 +334,23 @@ public class MainActivity extends ComponentActivity {
         }
 
         @JavascriptInterface
+        public void openWebPageRead(String url, String title, String theme, String voice, double rate, double pitch) {
+            if (url == null || !url.startsWith("https://")) return;
+            runOnUiThread(() -> {
+                if (tts != null) tts.stop();   // stop any chapter reading first
+                Intent i = new Intent(MainActivity.this, WebPageActivity.class);
+                i.putExtra(WebPageActivity.EXTRA_URL, url);
+                i.putExtra(WebPageActivity.EXTRA_TITLE, title);
+                i.putExtra(WebPageActivity.EXTRA_THEME, theme);
+                i.putExtra(WebPageActivity.EXTRA_READ, true);
+                i.putExtra(WebPageActivity.EXTRA_VOICE, voice);
+                i.putExtra(WebPageActivity.EXTRA_RATE, (float) rate);
+                i.putExtra(WebPageActivity.EXTRA_PITCH, (float) pitch);
+                startActivity(i);
+            });
+        }
+
+        @JavascriptInterface
         public void openPlayStore(String pkg) {
             runOnUiThread(() -> {
                 if (!tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg)))) {

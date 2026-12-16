@@ -2235,7 +2235,12 @@
       function openVerseSearch(book, ch, v) {
         const ref = verseRefText(book, ch, v);
         const url = `https://www.google.com/search?q=${encodeURIComponent(ref + ' meaning')}&hl=en-GB`;
-        if (window.AndroidBridge && window.AndroidBridge.openWebPage) {
+        stopAudio();   // stop the chapter (or anything else) being read
+        if (window.AndroidBridge && window.AndroidBridge.openWebPageRead) {
+          const v = chosenVoice();
+          window.AndroidBridge.openWebPageRead(url, `Meaning of ${ref}`, state.theme || 'dark',
+            v && v.name ? v.name : '', Number(state.speed) || 1, Number(state.pitch) || 1);
+        } else if (window.AndroidBridge && window.AndroidBridge.openWebPage) {
           window.AndroidBridge.openWebPage(url, `Meaning of ${ref}`, state.theme || 'dark');
         } else {
           window.open(url, '_blank', 'noopener');
