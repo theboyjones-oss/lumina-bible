@@ -58,27 +58,30 @@ public class WebPageActivity extends ComponentActivity {
     public static final String EXTRA_RATE = "rate";
     public static final String EXTRA_PITCH = "pitch";
 
-    // Finds Google's AI Overview block, expands it, and returns its text ('' if none yet)
+    // Finds Google's AI Overview: by reading the visible page text from the "AI Overview" heading to
+    // Google's disclaimer / first ordinary result (layout-independent), with a page-structure backup.
+    // Returns JSON {txt, dom, found, near, url}.
     private static final String FIND_OVERVIEW_JS =
-        "(function(){try{" +
-        "var label=/^\\s*AI Overview\\s*$/i;" +
-        "var all=document.querySelectorAll('h1,h2,h3,div,span,strong,[role=heading]');" +
-        "var head=null;" +
-        "for(var i=0;i<all.length;i++){var e=all[i];if(e.childElementCount<=3&&label.test(e.textContent||'')){head=e;break;}}" +
-        "if(!head)return '';" +
-        // climb from the label, but stop before reaching ordinary search results (result titles are h3 / level-3 headings)
-        "var isResults=function(el){var hs=el.querySelectorAll('h3,[role=heading][aria-level=\\'3\\']');" +
-        "for(var q=0;q<hs.length;q++){if(!label.test(hs[q].textContent||''))return true;}return false;};" +
-        "var c=head,best=null;" +
-        "for(var k=0;k<14&&c.parentElement;k++){var p=c.parentElement;" +
-        "if(isResults(p)||(p.innerText||'').length>9000)break;" +
-        "c=p;if((c.innerText||'').length>250)best=c;}" +
-        "if(!best)return '';" +
-        "if(!window.__lumMore){var bs=best.querySelectorAll('[role=button],div,span,a');" +
-        "for(var j=0;j<bs.length;j++){var t=(bs[j].textContent||'').trim();" +
-        "if(/^(Show more|Show all|More)$/i.test(t)){window.__lumMore=1;try{bs[j].click();}catch(x){}break;}}}" +
-        "return best.innerText||'';" +
-        "}catch(e){return '';}})()";
+        "(function(){try{\n" +
+        "var re=/^\\s*AI Overview\\s*$/i;\n" +
+        "function moreBtn(root){if(window.__lumMore)return;var bs=root.querySelectorAll('[role=button],button,a,div,span');\n" +
+        "for(var j=0;j<bs.length;j++){var t=(bs[j].textContent||'').trim();if(/^(Show more|Show all)$/i.test(t)){window.__lumMore=1;try{bs[j].click();}catch(x){}return;}}}\n" +
+        "var dom='';var all=document.querySelectorAll('h1,h2,h3,div,span,strong,[role=heading]');var head=null;\n" +
+        "for(var i=0;i<all.length;i++){var e=all[i];if(e.childElementCount<=3&&re.test(e.textContent||'')){head=e;break;}}\n" +
+        "if(head){var isRes=function(el){var hs=el.querySelectorAll('h3,[role=heading][aria-level=\"3\"]');for(var q=0;q<hs.length;q++){if(!re.test(hs[q].textContent||''))return true;}return false;};\n" +
+        "var c=head,best=null;for(var k=0;k<14&&c.parentElement;k++){var p=c.parentElement;if(isRes(p)||(p.innerText||'').length>9000)break;c=p;if((c.innerText||'').length>250)best=c;}\n" +
+        "if(best){moreBtn(best);dom=best.innerText||'';}else{moreBtn(document);}}\n" +
+        "var lines=(document.body.innerText||'').split('\\n');var start=-1;\n" +
+        "for(var a=0;a<lines.length;a++){if(re.test(lines[a])){start=a;break;}}\n" +
+        "if(start<0){for(var b=0;b<lines.length;b++){if(/AI Overview/i.test(lines[b])&&lines[b].length<40){start=b;break;}}}\n" +
+        "var titles={};var th=document.querySelectorAll('h3,[role=heading][aria-level=\"3\"]');for(var z=0;z<th.length;z++){var tt=(th[z].innerText||'').trim();if(tt&&!re.test(tt))titles[tt]=1;}\n" +
+        "var out=[];\n" +
+        "if(start>=0){for(var n=start+1;n<lines.length&&n<start+250;n++){var l=lines[n].trim();if(!l)continue;\n" +
+        "if(/^(AI responses may include mistakes|Generative AI is experimental|People also ask|Things to know|Top stories|Related searches|Discussions and forums|Videos|Short videos|Images|Dive deeper in AI Mode|Ask anything|Web results|All results)/i.test(l))break;\n" +
+        "if(/^https?:\\/\\//i.test(l)||/ \\u203A /.test(l)||titles[l])break;out.push(l);}}\n" +
+        "var near=start>=0?lines.slice(start,start+60).join('\\n'):(document.body.innerText||'').slice(0,1500);\n" +
+        "return JSON.stringify({txt:out.join('\\n'),dom:dom,found:start>=0||!!head,near:near.slice(0,3000),url:location.href});\n" +
+        "}catch(e){return JSON.stringify({txt:'',dom:'',found:false,near:'error: '+e,url:location.href});}})()\n";
 
     private WebView web;
     private TextToSpeech tts;
@@ -94,6 +97,8 @@ public class WebPageActivity extends ComponentActivity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView readBtn;
     private String verseTitle = "";
+    private String lastNear = "";
+    private String lastUrl = "";
 
     private int dp(float v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
@@ -148,8 +153,9 @@ public class WebPageActivity extends ComponentActivity {
         readBtn.setOnClickListener(v -> {
             if (speaking) stopSpeaking();
             else if (overviewText != null) speak(overviewText);
-            else { readDone = false; wantRead = true; polls = 0; stableCount = 0; lastPolled = ""; pollOverview(); }
+            else readNow();
         });
+        readBtn.setOnLongClickListener(v -> { copyDiagnostics(); return true; });
         bar.addView(readBtn);
 
         TextView close = new TextView(this);
@@ -254,12 +260,31 @@ public class WebPageActivity extends ComponentActivity {
 
     /* ---------------- AI Overview: find, wait until it has finished appearing, then read ---------------- */
 
+    private interface OverviewCallback { void done(String text, boolean found); }
+
+    private void findOverview(OverviewCallback cb) {
+        if (web == null) return;
+        web.evaluateJavascript(FIND_OVERVIEW_JS, value -> {
+            String txt = "", dom = "";
+            boolean found = false;
+            try {
+                String json = new JSONArray("[" + value + "]").getString(0);
+                org.json.JSONObject o = new org.json.JSONObject(json);
+                txt = cleanOverview(o.optString("txt"));
+                dom = cleanOverview(o.optString("dom"));
+                found = o.optBoolean("found");
+                lastNear = o.optString("near");
+                lastUrl = o.optString("url");
+            } catch (Exception ignored) { }
+            // Prefer the text-reading method; fall back to the page-structure method
+            String best = txt.length() >= 120 ? txt : (dom.length() >= 120 ? dom : (txt.length() >= dom.length() ? txt : dom));
+            cb.done(best, found);
+        });
+    }
+
     private void pollOverview() {
         if (web == null || readDone) return;
-        web.evaluateJavascript(FIND_OVERVIEW_JS, value -> {
-            String text = "";
-            try { text = new JSONArray("[" + value + "]").getString(0); } catch (Exception ignored) { }
-            text = cleanOverview(text);
+        findOverview((text, found) -> {
             polls++;
             if (text.length() > 120 && text.equals(lastPolled)) stableCount++; else stableCount = 0;
             lastPolled = text;
@@ -271,9 +296,44 @@ public class WebPageActivity extends ComponentActivity {
                 handler.postDelayed(this::pollOverview, 1000);
             } else {
                 readDone = true;
-                if (text.length() > 120) { overviewText = text; speak(text); }
-                else Toast.makeText(this, "Google didn't show an AI Overview for this search", Toast.LENGTH_LONG).show();
+                if (text.length() > 60) { overviewText = text; speak(text); }
+                else notFoundMessage(found);
             }
+        });
+    }
+
+    // Read button when nothing has been read yet: try straight away and say what happened
+    private void readNow() {
+        findOverview((text, found) -> {
+            if (text.length() > 60) {
+                readDone = true;
+                overviewText = text;
+                speak(text);
+            } else {
+                notFoundMessage(found);
+                readDone = false; polls = 0; stableCount = 0; lastPolled = "";
+                handler.removeCallbacksAndMessages(null);
+                handler.postDelayed(this::pollOverview, 1000);
+            }
+        });
+    }
+
+    private void notFoundMessage(boolean found) {
+        Toast.makeText(this, found
+                ? "Found the AI Overview but couldn't read its text. Long-press Read to copy details for Claude."
+                : "No AI Overview found on this page yet. Long-press Read to copy details for Claude.",
+                Toast.LENGTH_LONG).show();
+    }
+
+    // Long-press Read: copy what the app sees, so it can be pasted into a chat for fixing
+    private void copyDiagnostics() {
+        findOverview((text, found) -> {
+            String info = "Lumina AI Overview check\nURL: " + lastUrl + "\nFound heading: " + found
+                    + "\nText chosen (" + text.length() + " chars):\n" + text
+                    + "\n\n--- Page text near heading ---\n" + lastNear;
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Lumina details", info));
+            Toast.makeText(this, "Details copied. Paste them into your chat with Claude.", Toast.LENGTH_LONG).show();
         });
     }
 
