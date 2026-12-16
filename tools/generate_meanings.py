@@ -143,7 +143,8 @@ class Provider:
             except urllib.error.HTTPError as e:
                 detail = e.read().decode(errors="ignore")[:300]
                 last = f"HTTP {e.code}: {detail}"
-                tier_blocked = e.code == 403 and re.search(r"tier|subscription|not available", detail, re.I)
+                tier_blocked = (e.code == 403 and re.search(r"tier|subscription|not available", detail, re.I)) or \
+                               (e.code == 402 and self.name == "mistral")
                 if tier_blocked or (e.code in (400, 404) and re.search(r"model|not.*(found|exist|valid)", detail, re.I)):
                     with self.lock:
                         if self.idx == idx:
