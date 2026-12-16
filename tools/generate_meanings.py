@@ -6,6 +6,7 @@ Runs in GitHub Actions. Writes one JSON file per chapter:
 Already-written verses are skipped, so the job can be re-run to resume or extend.
 
 Provider (first key found):
+  MISTRAL_API_KEY     -> Mistral (free Experiment plan works; paced to ~1 request/second)
   OPENROUTER_API_KEY  -> OpenRouter (tries a free DeepSeek model, then paid DeepSeek)
   DEEPSEEK_API_KEY    -> DeepSeek direct
 Optional env MODEL overrides the first model tried.
@@ -61,12 +62,22 @@ def prompt_for(book, ch, verses, i):
 
 class Provider:
     def __init__(self):
-        if os.environ.get("OPENROUTER_API_KEY"):
+        self.min_gap = 0.0          # seconds between request starts (rate limit)
+        self._next_start = 0.0
+        self.extra_headers = {}
+        if os.environ.get("MISTRAL_API_KEY"):
+            self.name = "mistral"
+            self.url = "https://api.mistral.ai/v1/chat/completions"
+            self.key = os.environ["MISTRAL_API_KEY"]
+            self.models = ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"]
+            self.min_gap = 1.15      # free plan: 1 request per second
+        elif os.environ.get("OPENROUTER_API_KEY"):
             self.name = "openrouter"
             self.url = "https://openrouter.ai/api/v1/chat/completions"
             self.key = os.environ["OPENROUTER_API_KEY"]
             self.models = ["deepseek/deepseek-v4-flash:free", "deepseek/deepseek-chat-v3-0324:free",
                            "deepseek/deepseek-v4-flash", "deepseek/deepseek-chat"]
+            self.extra_headers = {"HTTP-Referer": "https://github.com/theboyjones-oss/lumina-bible", "X-Title": "Lumina Bible"}
         elif os.environ.get("DEEPSEEK_API_KEY"):
             self.name = "deepseek"
             self.url = "https://api.deepseek.com/chat/completions"
@@ -80,7 +91,18 @@ class Provider:
         self.lock = threading.Lock()
         self.tok_in = self.tok_out = 0
 
+    def _pace(self):
+        if not self.min_gap:
+            return
+        with self.lock:
+            now = time.time()
+            start = max(now, self._next_start)
+            self._next_start = start + self.min_gap
+        if start > now:
+            time.sleep(start - now)
+
     def _call(self, model, prompt):
+        self._pace()
         body = json.dumps({
             "model": model,
             "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
@@ -89,9 +111,9 @@ class Provider:
         }).encode()
         req = urllib.request.Request(self.url, data=body, method="POST", headers={
             "Content-Type": "application/json",
+            "Accept": "application/json",
             "Authorization": f"Bearer {self.key}",
-            "HTTP-Referer": "https://github.com/theboyjones-oss/lumina-bible",
-            "X-Title": "Lumina Bible",
+            **self.extra_headers,
         })
         with urllib.request.urlopen(req, timeout=180) as r:
             data = json.loads(r.read().decode())
@@ -130,6 +152,11 @@ class Provider:
                     raise RuntimeError(f"Key rejected: {last}")
                 if e.code == 402:
                     raise RuntimeError(f"Out of credit: {last}")
+                if e.code == 429 and self.name == "mistral":
+                    with self.lock:
+                        self._next_start = max(self._next_start, time.time() + 5)
+                    time.sleep(5 + 5 * attempt)
+                    continue
                 if e.code == 429 and ":free" in model:
                     # free model busy or daily limit reached: move to the paid model
                     with self.lock:
@@ -184,6 +211,8 @@ def main():
     assert len(kjv) == 66
     prov = Provider()
     print(f"Provider: {prov.name}, first model: {prov.models[0]}", flush=True)
+    if prov.name == "mistral":
+        print("Mistral free (Experiment) plan: cost is $0; the cost line below is what it would cost on paid rates.", flush=True)
 
     targets = []
     for item in parse_books(args.books):
